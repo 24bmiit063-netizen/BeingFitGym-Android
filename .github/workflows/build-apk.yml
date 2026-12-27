@@ -1,0 +1,84 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate Android launcher icons from app_logo.png
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - <<'EOF'
+          import os
+          from PIL import Image, ImageDraw
+
+          src = Image.open("app/src/main/res/drawable/app_logo.png").convert("RGBA")
+          res_dir = "app/src/main/res"
+
+          def save_icon(size, path, pad_ratio, round_mask=False, bg="#050505"):
+              os.makedirs(os.path.dirname(path), exist_ok=True)
+              canvas = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              if bg:
+                  layer = Image.new("RGBA", (size, size), bg)
+                  if round_mask:
+                      mask = Image.new("L", (size, size), 0)
+                      ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+                      canvas.paste(layer, (0, 0), mask)
+                  else:
+                      canvas = layer
+              pad = int(size * pad_ratio)
+              draw_size = size - 2 * pad
+              resized = src.resize((draw_size, draw_size), Image.LANCZOS)
+              if round_mask:
+                  mask = Image.new("L", (draw_size, draw_size), 0)
+                  ImageDraw.Draw(mask).ellipse((0, 0, draw_size - 1, draw_size - 1), fill=255)
+                  alpha = resized.getchannel("A")
+                  clipped = Image.composite(alpha, Image.new("L", (draw_size, draw_size), 0), mask)
+                  canvas.paste(resized, (pad, pad), clipped)
+              else:
+                  canvas.paste(resized, (pad, pad), resized)
+              canvas.save(path, "PNG")
+
+          densities = {"mdpi": 48, "hdpi": 72, "xhdpi": 96, "xxhdpi": 144, "xxxhdpi": 192}
+          fg_densities = {"mdpi": 108, "hdpi": 162, "xhdpi": 216, "xxhdpi": 324, "xxxhdpi": 432}
+
+          for d, s in densities.items():
+              save_icon(s, f"{res_dir}/mipmap-{d}/ic_launcher.png", 0.08, False, "#050505")
+              save_icon(s, f"{res_dir}/mipmap-{d}/ic_launcher_round.png", 0.08, True, "#050505")
+
+          for d, s in fg_densities.items():
+              save_icon(s, f"{res_dir}/mipmap-{d}/ic_launcher_foreground.png", 0.20, False, None)
+
+          print("Generated all 15 mipmap launcher icons successfully.")
+          EOF
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk BeingFitGym.apk
+
+      - name: Upload BeingFitGym.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: BeingFitGym-APK
+          path: BeingFitGym.apk
+          retention-days: 90
