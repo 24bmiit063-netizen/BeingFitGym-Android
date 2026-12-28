@@ -54,10 +54,10 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final String HOME_URL = "https://beingfitgym.lovestoblog.com/";
-    private static final String NOTIF_URL = "https://beingfitgym.lovestoblog.com/member/notifications.php";
-    private static final String NOTIF_API = "https://beingfitgym.lovestoblog.com/api/notifications.php?since_id=";
-    private static final String SITE_HOST = "beingfitgym.lovestoblog.com";
+    private static final String HOME_URL = "https://beingfitgym.is-great.net/";
+    private static final String NOTIF_URL = "https://beingfitgym.is-great.net/member/notifications.php";
+    private static final String NOTIF_API = "https://beingfitgym.is-great.net/api/notifications.php?since_id=";
+    private static final String SITE_HOST = "beingfitgym.is-great.net";
     private static final String CHANNEL_ID = "beingfit_notifications";
     private static final String PREFS_NAME = "beingfit_prefs";
     private static final String KEY_LAST_NOTIF_ID = "last_notif_id";
