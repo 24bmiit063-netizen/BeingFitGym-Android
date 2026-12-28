@@ -1,17 +1,26 @@
 package com.beingfitgym.app;
 
+import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.ValueCallback;
@@ -29,12 +38,30 @@ import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends AppCompatActivity {
 
     private static final String HOME_URL = "https://beingfitgym.lovestoblog.com/";
+    private static final String NOTIF_URL = "https://beingfitgym.lovestoblog.com/member/notifications.php";
+    private static final String NOTIF_API = "https://beingfitgym.lovestoblog.com/api/notifications.php?since_id=";
     private static final String SITE_HOST = "beingfitgym.lovestoblog.com";
+    private static final String CHANNEL_ID = "beingfit_notifications";
+    private static final String PREFS_NAME = "beingfit_prefs";
+    private static final String KEY_LAST_NOTIF_ID = "last_notif_id";
+    private static final long POLL_INTERVAL_MS = 45000L;
 
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
@@ -44,6 +71,17 @@ public class MainActivity extends AppCompatActivity {
 
     private ValueCallback<Uri[]> filePathCallback;
     private ActivityResultLauncher<Intent> fileChooserLauncher;
+    private ActivityResultLauncher<String> notificationPermissionLauncher;
+
+    private final Handler pollHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final Runnable pollTask = new Runnable() {
+        @Override
+        public void run() {
+            checkServerNotifications();
+            pollHandler.postDelayed(this, POLL_INTERVAL_MS);
+        }
+    };
 
     private boolean isFirstLoad = true;
     private boolean hasMainFrameError = false;
@@ -56,6 +94,8 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
+        createNotificationChannel();
+
         webView = findViewById(R.id.webView);
         swipeRefresh = findViewById(R.id.swipeRefresh);
         progressBar = findViewById(R.id.progressBar);
@@ -66,13 +106,20 @@ public class MainActivity extends AppCompatActivity {
         swipeRefresh.setColorSchemeColors(Color.parseColor("#FFBF00"));
         swipeRefresh.setProgressBackgroundColorSchemeColor(Color.parseColor("#111111"));
 
-        // Register modern ActivityResultLauncher for <input type="file"> uploads
+        notificationPermissionLauncher = registerForActivityResult(
+                new ActivityResultContracts.RequestPermission(),
+                granted -> {
+                    if (granted) {
+                        checkServerNotifications();
+                    }
+                }
+        );
+        requestNotificationPermissionIfNeeded();
+
         fileChooserLauncher = registerForActivityResult(
                 new ActivityResultContracts.StartActivityForResult(),
                 result -> {
-                    if (filePathCallback == null) {
-                        return;
-                    }
+                    if (filePathCallback == null) return;
                     Uri[] results = null;
                     if (result.getResultCode() == Activity.RESULT_OK && result.getData() != null) {
                         Intent data = result.getData();
@@ -91,12 +138,13 @@ public class MainActivity extends AppCompatActivity {
                 }
         );
 
-        // Configure cookies so PHP login sessions persist across app restarts
+        // Configure cookies so PHP login sessions persist securely
         CookieManager cookieManager = CookieManager.getInstance();
         cookieManager.setAcceptCookie(true);
         cookieManager.setAcceptThirdPartyCookies(webView, true);
 
-        // Configure WebView settings
+        // Hardened WebView security settings
+        WebView.setWebContentsDebuggingEnabled(false);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -105,14 +153,16 @@ public class MainActivity extends AppCompatActivity {
         settings.setSupportZoom(false);
         settings.setBuiltInZoomControls(false);
         settings.setDisplayZoomControls(false);
-        settings.setAllowFileAccess(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setAllowContentAccess(true);
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setMediaPlaybackRequiresUserGesture(false);
 
         webView.setBackgroundColor(Color.parseColor("#050505"));
 
-        // Only allow pull-to-refresh when WebView is scrolled to the very top
         webView.getViewTreeObserver().addOnScrollChangedListener(
                 () -> swipeRefresh.setEnabled(webView.getScrollY() == 0)
         );
@@ -144,7 +194,6 @@ public class MainActivity extends AppCompatActivity {
                 Uri uri = request.getUrl();
                 String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
 
-                // Handle tel:, mailto:, sms:, whatsapp:, intent:, etc. externally
                 if (!scheme.equals("http") && !scheme.equals("https")) {
                     openExternally(uri);
                     return true;
@@ -152,10 +201,8 @@ public class MainActivity extends AppCompatActivity {
 
                 String host = uri.getHost() != null ? uri.getHost().toLowerCase() : "";
                 if (host.equals(SITE_HOST) || host.endsWith("." + SITE_HOST)) {
-                    // Upgrade accidental http:// links on our own domain to https://
                     if (scheme.equals("http")) {
-                        Uri httpsUri = uri.buildUpon().scheme("https").build();
-                        view.loadUrl(httpsUri.toString());
+                        view.loadUrl(uri.buildUpon().scheme("https").build().toString());
                         return true;
                     }
                     return false;
@@ -192,6 +239,9 @@ public class MainActivity extends AppCompatActivity {
                             .withEndAction(() -> splashOverlay.setVisibility(View.GONE))
                             .start();
                 }
+
+                // Check for new member notifications whenever a page finishes loading
+                checkServerNotifications();
             }
 
             @Override
@@ -223,10 +273,8 @@ public class MainActivity extends AppCompatActivity {
                     filePathCallback.onReceiveValue(null);
                 }
                 filePathCallback = callback;
-
                 try {
-                    Intent intent = params.createIntent();
-                    fileChooserLauncher.launch(intent);
+                    fileChooserLauncher.launch(params.createIntent());
                     return true;
                 } catch (ActivityNotFoundException e) {
                     filePathCallback = null;
@@ -236,7 +284,6 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        // Handle Android hardware / gesture back button cleanly
         getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
             @Override
             public void handleOnBackPressed() {
@@ -258,15 +305,158 @@ public class MainActivity extends AppCompatActivity {
             }
         });
 
-        // Restore WebView state on rotation, or load home URL fresh
+        String startUrl = resolveStartUrl(getIntent());
         if (savedInstanceState != null) {
             webView.restoreState(savedInstanceState);
         } else if (isOnline()) {
-            webView.loadUrl(HOME_URL);
+            webView.loadUrl(startUrl);
         } else {
             isFirstLoad = false;
             splashOverlay.setVisibility(View.GONE);
-            showOffline(HOME_URL);
+            showOffline(startUrl);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String url = resolveStartUrl(intent);
+        if (url != null && webView != null && isOnline()) {
+            webView.loadUrl(url);
+        }
+    }
+
+    private String resolveStartUrl(Intent intent) {
+        if (intent != null && intent.hasExtra("open_url")) {
+            String candidate = intent.getStringExtra("open_url");
+            if (candidate != null && candidate.startsWith("https://" + SITE_HOST + "/")) {
+                return candidate;
+            }
+        }
+        return HOME_URL;
+    }
+
+    private void createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID,
+                    "BeingFit Gym Alerts",
+                    NotificationManager.IMPORTANCE_HIGH
+            );
+            channel.setDescription("Welcome, attendance, membership, workout, and diet plan alerts");
+            channel.enableLights(true);
+            channel.setLightColor(Color.parseColor("#FFBF00"));
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            if (manager != null) {
+                manager.createNotificationChannel(channel);
+            }
+        }
+    }
+
+    private void requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS);
+            }
+        }
+    }
+
+    private void checkServerNotifications() {
+        if (!isOnline()) return;
+        String cookies = CookieManager.getInstance().getCookie(HOME_URL);
+        if (cookies == null || cookies.trim().isEmpty()) return;
+
+        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
+        int lastId = prefs.getInt(KEY_LAST_NOTIF_ID, 0);
+
+        executor.execute(() -> {
+            HttpURLConnection conn = null;
+            try {
+                URL url = new URL(NOTIF_API + lastId);
+                conn = (HttpURLConnection) url.openConnection();
+                conn.setRequestMethod("GET");
+                conn.setConnectTimeout(6000);
+                conn.setReadTimeout(6000);
+                conn.setRequestProperty("Cookie", cookies);
+
+                if (conn.getResponseCode() != 200) {
+                    return;
+                }
+
+                BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) {
+                    sb.append(line);
+                }
+                reader.close();
+
+                JSONObject json = new JSONObject(sb.toString());
+                if (!json.optBoolean("ok", false)) return;
+
+                JSONArray items = json.optJSONArray("items");
+                if (items == null || items.length() == 0) return;
+
+                int maxSeenId = lastId;
+                boolean isInitialSync = (lastId == 0);
+
+                for (int i = items.length() - 1; i >= 0; i--) {
+                    JSONObject item = items.getJSONObject(i);
+                    int id = item.optInt("id", 0);
+                    int isRead = item.optInt("is_read", 0);
+                    if (id > maxSeenId) {
+                        maxSeenId = id;
+                    }
+                    // On first sync, only alert unread notifications created recently (don't flood old history)
+                    if (isRead == 0 && (!isInitialSync || i == 0)) {
+                        String title = item.optString("title", "BeingFit Gym");
+                        String body = item.optString("message", "You have a new update.");
+                        showSystemNotification(id, title, body);
+                    }
+                }
+
+                if (maxSeenId > lastId) {
+                    prefs.edit().putInt(KEY_LAST_NOTIF_ID, maxSeenId).apply();
+                }
+            } catch (Exception ignored) {
+                // Silent failure when offline or unauthenticated
+            } finally {
+                if (conn != null) conn.disconnect();
+            }
+        });
+    }
+
+    private void showSystemNotification(int notifId, String title, String message) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            return;
+        }
+
+        Intent intent = new Intent(this, MainActivity.class);
+        intent.putExtra("open_url", NOTIF_URL);
+        intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+
+        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+        PendingIntent pendingIntent = PendingIntent.getActivity(this, notifId, intent, flags);
+
+        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setColor(Color.parseColor("#FFBF00"))
+                .setContentTitle(title)
+                .setContentText(message)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(message))
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(pendingIntent);
+
+        NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager != null) {
+            manager.notify(notifId, builder.build());
         }
     }
 
@@ -287,15 +477,24 @@ public class MainActivity extends AppCompatActivity {
 
     private boolean isOnline() {
         ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
-        if (cm == null) {
-            return false;
-        }
+        if (cm == null) return false;
         Network network = cm.getActiveNetwork();
-        if (network == null) {
-            return false;
-        }
+        if (network == null) return false;
         NetworkCapabilities caps = cm.getNetworkCapabilities(network);
         return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        pollHandler.postDelayed(pollTask, 5000L);
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        pollHandler.removeCallbacks(pollTask);
+        CookieManager.getInstance().flush();
     }
 
     @Override
@@ -305,13 +504,9 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @Override
-    protected void onPause() {
-        super.onPause();
-        CookieManager.getInstance().flush();
-    }
-
-    @Override
     protected void onDestroy() {
+        pollHandler.removeCallbacks(pollTask);
+        executor.shutdownNow();
         if (webView != null) {
             webView.destroy();
         }
