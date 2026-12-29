@@ -41,27 +41,23 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.NotificationCompat;
 import androidx.core.content.ContextCompat;
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout;
+import androidx.work.Constraints;
+import androidx.work.ExistingPeriodicWorkPolicy;
+import androidx.work.NetworkType;
+import androidx.work.PeriodicWorkRequest;
+import androidx.work.WorkManager;
 
-import org.json.JSONArray;
-import org.json.JSONObject;
-
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 public class MainActivity extends AppCompatActivity {
 
-    private static final String HOME_URL = "https://beingfitgym.is-great.net/";
-    private static final String NOTIF_URL = "https://beingfitgym.is-great.net/member/notifications.php";
-    private static final String NOTIF_API = "https://beingfitgym.is-great.net/api/notifications.php?since_id=";
+    private static final String HOME_URL = NotificationWorker.HOME_URL;
+    private static final String NOTIF_URL = NotificationWorker.NOTIF_URL;
     private static final String SITE_HOST = "beingfitgym.is-great.net";
-    private static final String CHANNEL_ID = "beingfit_notifications";
-    private static final String PREFS_NAME = "beingfit_prefs";
-    private static final String KEY_LAST_NOTIF_ID = "last_notif_id";
-    private static final long POLL_INTERVAL_MS = 45000L;
+    private static final String WORK_NAME = "beingfit_notif_poll";
+    private static final long POLL_INTERVAL_MS = 15000L;
 
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
@@ -94,7 +90,8 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.activity_main);
 
-        createNotificationChannel();
+        NotificationWorker.ensureChannel(this);
+        scheduleBackgroundNotifications();
 
         webView = findViewById(R.id.webView);
         swipeRefresh = findViewById(R.id.swipeRefresh);
@@ -160,6 +157,7 @@ public class MainActivity extends AppCompatActivity {
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
         settings.setCacheMode(WebSettings.LOAD_DEFAULT);
         settings.setMediaPlaybackRequiresUserGesture(false);
+        settings.setUserAgentString(settings.getUserAgentString() + " " + NotificationWorker.APP_USER_AGENT_TAG);
 
         webView.setBackgroundColor(Color.parseColor("#050505"));
 
@@ -337,21 +335,16 @@ public class MainActivity extends AppCompatActivity {
         return HOME_URL;
     }
 
-    private void createNotificationChannel() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID,
-                    "BeingFit Gym Alerts",
-                    NotificationManager.IMPORTANCE_HIGH
-            );
-            channel.setDescription("Welcome, attendance, membership, workout, and diet plan alerts");
-            channel.enableLights(true);
-            channel.setLightColor(Color.parseColor("#FFBF00"));
-            NotificationManager manager = getSystemService(NotificationManager.class);
-            if (manager != null) {
-                manager.createNotificationChannel(channel);
-            }
-        }
+    private void scheduleBackgroundNotifications() {
+        Constraints constraints = new Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build();
+        PeriodicWorkRequest workRequest = new PeriodicWorkRequest.Builder(
+                NotificationWorker.class, 15, TimeUnit.MINUTES)
+                .setConstraints(constraints)
+                .build();
+        WorkManager.getInstance(this).enqueueUniquePeriodicWork(
+                WORK_NAME, ExistingPeriodicWorkPolicy.KEEP, workRequest);
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -365,100 +358,7 @@ public class MainActivity extends AppCompatActivity {
 
     private void checkServerNotifications() {
         if (!isOnline()) return;
-        String cookies = CookieManager.getInstance().getCookie(HOME_URL);
-        if (cookies == null || cookies.trim().isEmpty()) return;
-
-        SharedPreferences prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE);
-        int lastId = prefs.getInt(KEY_LAST_NOTIF_ID, 0);
-
-        executor.execute(() -> {
-            HttpURLConnection conn = null;
-            try {
-                URL url = new URL(NOTIF_API + lastId);
-                conn = (HttpURLConnection) url.openConnection();
-                conn.setRequestMethod("GET");
-                conn.setConnectTimeout(6000);
-                conn.setReadTimeout(6000);
-                conn.setRequestProperty("Cookie", cookies);
-
-                if (conn.getResponseCode() != 200) {
-                    return;
-                }
-
-                BufferedReader reader = new BufferedReader(new InputStreamReader(conn.getInputStream()));
-                StringBuilder sb = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null) {
-                    sb.append(line);
-                }
-                reader.close();
-
-                JSONObject json = new JSONObject(sb.toString());
-                if (!json.optBoolean("ok", false)) return;
-
-                JSONArray items = json.optJSONArray("items");
-                if (items == null || items.length() == 0) return;
-
-                int maxSeenId = lastId;
-                boolean isInitialSync = (lastId == 0);
-
-                for (int i = items.length() - 1; i >= 0; i--) {
-                    JSONObject item = items.getJSONObject(i);
-                    int id = item.optInt("id", 0);
-                    int isRead = item.optInt("is_read", 0);
-                    if (id > maxSeenId) {
-                        maxSeenId = id;
-                    }
-                    // On first sync, only alert unread notifications created recently (don't flood old history)
-                    if (isRead == 0 && (!isInitialSync || i == 0)) {
-                        String title = item.optString("title", "BeingFit Gym");
-                        String body = item.optString("message", "You have a new update.");
-                        showSystemNotification(id, title, body);
-                    }
-                }
-
-                if (maxSeenId > lastId) {
-                    prefs.edit().putInt(KEY_LAST_NOTIF_ID, maxSeenId).apply();
-                }
-            } catch (Exception ignored) {
-                // Silent failure when offline or unauthenticated
-            } finally {
-                if (conn != null) conn.disconnect();
-            }
-        });
-    }
-
-    private void showSystemNotification(int notifId, String title, String message) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                        != PackageManager.PERMISSION_GRANTED) {
-            return;
-        }
-
-        Intent intent = new Intent(this, MainActivity.class);
-        intent.putExtra("open_url", NOTIF_URL);
-        intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            flags |= PendingIntent.FLAG_IMMUTABLE;
-        }
-        PendingIntent pendingIntent = PendingIntent.getActivity(this, notifId, intent, flags);
-
-        NotificationCompat.Builder builder = new NotificationCompat.Builder(this, CHANNEL_ID)
-                .setSmallIcon(R.mipmap.ic_launcher)
-                .setColor(Color.parseColor("#FFBF00"))
-                .setContentTitle(title)
-                .setContentText(message)
-                .setStyle(new NotificationCompat.BigTextStyle().bigText(message))
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setAutoCancel(true)
-                .setContentIntent(pendingIntent);
-
-        NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (manager != null) {
-            manager.notify(notifId, builder.build());
-        }
+        executor.execute(() -> NotificationWorker.checkAndNotify(getApplicationContext()));
     }
 
     private void showOffline(String failedUrl) {
@@ -488,7 +388,8 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        pollHandler.postDelayed(pollTask, 5000L);
+        checkServerNotifications();
+        pollHandler.postDelayed(pollTask, POLL_INTERVAL_MS);
     }
 
     @Override
