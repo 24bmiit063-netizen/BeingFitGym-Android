@@ -104,7 +104,7 @@
             android:layout_gravity="bottom|center_horizontal"
             android:layout_marginBottom="12dp"
             android:letterSpacing="0.14"
-            android:text="FORGE YOUR LIMITS • v2.2"
+            android:text="FORGE YOUR LIMITS • v2.3"
             android:textColor="#555555"
             android:textSize="10sp"
             android:textStyle="bold" />
