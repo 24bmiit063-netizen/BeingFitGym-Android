@@ -90,14 +90,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: BeingFit Gym Android App (v2.2.0)
+          name: BeingFit Gym Android App (v2.3.0)
           body: |
-            Direct download for the **BeingFit Gym** Android App (`BeingFitGym.apk` — v2.2.0).
+            Direct download for the **BeingFit Gym** Android App (`BeingFitGym.apk` — v2.3.0).
 
-            - Loads **https://beingfitgym.is-great.net/** cleanly over HTTPS (zero warning)
-            - New unique native splash & offline cards, mobile top **LOGIN / REGISTER** bar, floating bottom app tabs
-            - Native Android notifications (Welcome, Attendance, Membership, Workout & Diet plans)
-            - Pull-to-refresh, persistent logins, photo uploads, UPI/payment intent handling
+            - **No Footer in App:** Website footer hidden inside the mobile app (shown only on desktop web!)
+            - **Real Background Notifications:** Powered by WorkManager + 15s foreground sync (Trainer training plans, Dietician diet plans, Attendance, Membership & Welcome alerts)
+            - **Unique Native UI:** Dark-carbon & gold splash/offline cards, top **LOGIN / REGISTER** bar, floating glassmorphic bottom tabs
+            - **Clean HTTPS:** Wraps **https://beingfitgym.is-great.net/** with zero warning
 
             Tap **`BeingFitGym.apk`** below to download directly (no login, no unzip needed).
           files: BeingFitGym.apk
