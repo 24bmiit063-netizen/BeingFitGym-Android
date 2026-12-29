@@ -30,7 +30,7 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.widget.LinearLayout;
+import android.widget.FrameLayout;
 import android.widget.ProgressBar;
 import android.widget.Toast;
 
@@ -66,8 +66,8 @@ public class MainActivity extends AppCompatActivity {
     private WebView webView;
     private SwipeRefreshLayout swipeRefresh;
     private ProgressBar progressBar;
-    private LinearLayout splashOverlay;
-    private LinearLayout offlineOverlay;
+    private FrameLayout splashOverlay;
+    private FrameLayout offlineOverlay;
 
     private ValueCallback<Uri[]> filePathCallback;
     private ActivityResultLauncher<Intent> fileChooserLauncher;
@@ -195,6 +195,7 @@ public class MainActivity extends AppCompatActivity {
                 String scheme = uri.getScheme() != null ? uri.getScheme().toLowerCase() : "";
 
                 if (!scheme.equals("http") && !scheme.equals("https")) {
+                    // Handles upi://, tez://, phonepe://, paytmmp://, bhim://, tel:, mailto:, whatsapp:, etc.
                     openExternally(uri);
                     return true;
                 }
